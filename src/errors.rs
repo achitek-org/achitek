@@ -1,8 +1,4 @@
-#[cfg(feature = "diagnostics")]
-use miette::Diagnostic;
-
 #[derive(Debug, thiserror::Error)]
-#[cfg_attr(feature = "diagnostics", derive(Diagnostic))]
 pub enum FileOperation {
     #[error("reading a file")]
     Read,
@@ -13,15 +9,7 @@ pub enum FileOperation {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[cfg_attr(feature = "diagnostics", derive(Diagnostic))]
 #[error("I/O error: {operation} on path '{path}'")]
-#[cfg_attr(
-    feature = "diagnostics",
-    diagnostic(
-        code(achitek::io),
-        help("Check file permissions, disk space, or that the path is correct.")
-    )
-)]
 pub struct IoError {
     pub operation: FileOperation,
     pub path: std::path::PathBuf,

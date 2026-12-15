@@ -6,37 +6,90 @@ use crate::{
 use std::path::{Path, PathBuf};
 
 /// Errors returned by Achitek's public API operations.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[derive(Debug, thiserror::Error)]
 pub enum AchitekError {
     /// The requested template name does not exist in the configured source.
     #[error("Template not found with name: {name}")]
-    #[diagnostic(
-        code(achitek::template_not_found),
-        help("Check the template name or run the list command to select an available template.")
-    )]
     TemplateNotFound { name: String },
 
     /// The requested destination path already exists on disk.
     #[error("Destination already exists: {path}")]
-    #[diagnostic(
-        code(achitek::destination_already_exists),
-        help("Choose a different destination or remove the existing path.")
-    )]
     DestinationAlreadyExists { path: PathBuf },
 
-    /// A lower-level source, template, prompt, or rendering operation failed.
-    #[error("operation failed")]
-    #[diagnostic(code(achitek::operation_failed))]
-    OperationFailed {
+    /// The template collection could not be read or cloned.
+    #[error("could not load the template source")]
+    SourceLoadFailed {
+        #[source]
+        source: anyhow::Error,
+    },
+
+    /// The template collection's manifest could not be parsed.
+    #[error("invalid template source configuration")]
+    SourceConfigurationInvalid {
+        #[source]
+        source: anyhow::Error,
+    },
+
+    /// Template questions could not be loaded or parsed.
+    #[error("could not load the template questions")]
+    TemplateQuestionsInvalid {
+        #[source]
+        source: anyhow::Error,
+    },
+
+    /// An interactive question or confirmation could not be completed.
+    #[error("could not complete an interactive prompt")]
+    PromptFailed {
+        #[source]
+        source: anyhow::Error,
+    },
+
+    /// Project files could not be rendered or written.
+    #[error("could not generate the project files")]
+    ProjectGenerationFailed {
         #[source]
         source: anyhow::Error,
     },
 }
 
+impl AchitekError {
+    /// Returns recovery guidance for this error, without a `help:` prefix.
+    pub fn help(&self) -> &'static str {
+        match self {
+            Self::TemplateNotFound { .. } => {
+                "Check the template name or run `achitek new <source>` to select an available template."
+            }
+            Self::DestinationAlreadyExists { .. } => {
+                "Choose a different destination or remove the existing path."
+            }
+            Self::SourceLoadFailed { .. } => {
+                "For a local source, check the path and access to blueprints.toml. For Git, check the repository URL, network connection, and credentials."
+            }
+            Self::SourceConfigurationInvalid { .. } => {
+                "Fix blueprints.toml using the reported parse error. Each template needs a path entry."
+            }
+            Self::TemplateQuestionsInvalid { .. } => {
+                "Check that the template has a readable Achitekfile, then fix any reported syntax or prompt dependency errors."
+            }
+            Self::PromptFailed { .. } => {
+                "Run this command in an interactive terminal. If you canceled a prompt, run the command again when ready."
+            }
+            Self::ProjectGenerationFailed { .. } => {
+                "Use the reported cause to locate the failing template or file operation. Check template syntax, generated paths, and destination write permissions."
+            }
+        }
+    }
+}
+
 impl From<source::SourceError> for AchitekError {
     fn from(source: source::SourceError) -> Self {
-        Self::OperationFailed {
-            source: anyhow::Error::new(source),
+        match source {
+            source::SourceError::ParseToml { .. } => Self::SourceConfigurationInvalid {
+                source: anyhow::Error::new(source),
+            },
+            source => Self::SourceLoadFailed {
+                source: anyhow::Error::new(source),
+            },
         }
     }
 }
@@ -45,7 +98,8 @@ impl From<template::TemplateError> for AchitekError {
     fn from(source: template::TemplateError) -> Self {
         match source {
             template::TemplateError::ProjectNotFound { name } => Self::TemplateNotFound { name },
-            source => Self::OperationFailed {
+            template::TemplateError::Prompt(source) => source.into(),
+            source => Self::ProjectGenerationFailed {
                 source: anyhow::Error::new(source),
             },
         }
@@ -54,8 +108,13 @@ impl From<template::TemplateError> for AchitekError {
 
 impl From<prompt::PromptError> for AchitekError {
     fn from(source: prompt::PromptError) -> Self {
-        Self::OperationFailed {
-            source: anyhow::Error::new(source),
+        match source {
+            prompt::PromptError::Prompt { .. } => Self::PromptFailed {
+                source: anyhow::Error::new(source),
+            },
+            source => Self::TemplateQuestionsInvalid {
+                source: anyhow::Error::new(source),
+            },
         }
     }
 }
@@ -72,55 +131,48 @@ fn ensure_destination_available(destination: &str) -> Result<(), AchitekError> {
     Ok(())
 }
 
-/// Copies a template from the specified source directory to the provided destination path.
+/// Creates a project, prompting for an omitted template or destination.
+///
+/// `src` is a Git repository reference or a local directory containing `blueprints.toml`.
+/// Supplied inputs skip only their selection prompts. Template questions, the file preview,
+/// and confirmation still run. Declining confirmation returns success without creating files.
 ///
 /// # Errors
 ///
-/// Returns a [`AchitekError`] if:
+/// Returns an [`AchitekError`] if the source cannot be loaded, the template does not exist,
+/// a prompt fails, the destination already exists, or rendering or writing files fails.
 ///
-/// - The configuration could not be built from the `source`.
-/// - The template or its files cannot be located or read.
-/// - A directory or file cannot be created or written to.
-/// - Tera fails to initialize or render a template.
-pub fn copy_template(src: &str, template: &str, destination: &str) -> Result<(), AchitekError> {
-    ensure_destination_available(destination)?;
+/// # Examples
+///
+/// This example requires a local template collection and an interactive terminal.
+///
+/// ```no_run
+/// achitek::api::create_new_from("./templates", Some("rust"), Some("./my-app"))?;
+/// # Ok::<(), achitek::api::AchitekError>(())
+/// ```
+pub fn create_new_from(
+    src: &str,
+    template: Option<&str>,
+    destination: Option<&str>,
+) -> Result<(), AchitekError> {
+    if let Some(destination) = destination {
+        ensure_destination_available(destination)?;
+    }
 
     let source = Source::build_from(src)?;
-
-    log::debug!(
-        "Attempting to build source from: {}",
-        source.source_dir.display()
-    );
-
-    template::try_render(source, template, destination)?;
-
-    Ok(())
-}
-
-/// Interactively lists and selects a template from the specified source directory, then copies it
-/// to a user-provided destination path.
-///
-/// This function also builds a [`Source`] from the given `source`, then prompts the user to
-/// select a template and a destination directory.  files.
-///
-/// # Errors
-///
-/// Returns a [`AchitekError`] if:
-///
-/// - The configuration could not be built from the `source`.
-/// - User prompts fail or the user cancels the input.
-/// - The template or its files cannot be located or read.
-/// - A directory or file cannot be created or written to.
-/// - Tera fails to initialize or render a template.
-pub fn list_templates(src: &str) -> Result<(), AchitekError> {
-    let source = Source::build_from(src)?;
-
-    let template = prompt::get_project(source.clone())?;
-
-    let destination = prompt::get_destination()?;
+    let template = match template {
+        Some(name) => name.to_owned(),
+        None => prompt::get_project(source.clone())?,
+    };
+    if !source.blueprints.contains_key(&template) {
+        return Err(AchitekError::TemplateNotFound { name: template });
+    }
+    let destination = match destination {
+        Some(path) => path.to_owned(),
+        None => prompt::get_destination()?,
+    };
 
     ensure_destination_available(&destination)?;
-
     template::try_render(source, &template, &destination)?;
 
     Ok(())

@@ -9,40 +9,27 @@ use crate::{
     },
 };
 use indexmap::IndexMap;
-use miette::Diagnostic;
 use tera::{Context, Tera};
 use thiserror::Error;
 
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error)]
 pub enum TemplateError {
     #[error("template file operation failed")]
-    #[diagnostic(code(achitek::template::io))]
     Io(#[from] IoError),
 
     #[error("failed to build or apply generated files")]
-    #[diagnostic(code(achitek::template::vfs))]
     Vfs(#[from] VfsError),
 
     #[error("template not found: {name}")]
-    #[diagnostic(
-        code(achitek::template::project_not_found),
-        help("Check the template name or run the list command to see available templates.")
-    )]
     ProjectNotFound { name: String },
 
     #[error("failed to collect template prompt answers")]
-    #[diagnostic(code(achitek::template::prompt))]
     Prompt(#[from] PromptError),
 
     #[error("blueprint path is not valid UTF-8: {path}")]
-    #[diagnostic(
-        code(achitek::template::invalid_project_string_unicode),
-        help("Move or rename the blueprint directory to a path that can be represented as UTF-8.")
-    )]
     InvalidProjectStringUnicode { path: std::path::PathBuf },
 
     #[error("failed to load template files with pattern: {pattern}")]
-    #[diagnostic(code(achitek::template::tera_instance_initialization))]
     TeraInstanceInitialization {
         pattern: String,
         #[source]
@@ -50,11 +37,9 @@ pub enum TemplateError {
     },
 
     #[error("failed to generate output file name for path: {path}")]
-    #[diagnostic(code(achitek::template::generate_filename))]
     GenerateFileName { path: std::path::PathBuf },
 
     #[error("failed to render template with collected answers")]
-    #[diagnostic(code(achitek::template::render))]
     Render {
         context: Context,
         #[source]
@@ -62,7 +47,6 @@ pub enum TemplateError {
     },
 
     #[error("failed to make path relative to blueprint directory: {path}")]
-    #[diagnostic(code(achitek::template::strip_prefix))]
     StripPrefix {
         path: std::path::PathBuf,
         dir: std::path::PathBuf,
@@ -104,7 +88,7 @@ pub fn try_render(
 
     let mut trx = Transaction::<Active>::new();
 
-    if apply_changes()? {
+    if apply_changes(&destination_path)? {
         apply_vfs(&vfs, &destination_path, &mut trx)?;
 
         Ok(FinalTransactionState::Committed(trx.commit()))

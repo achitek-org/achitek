@@ -1,83 +1,104 @@
-use achitek::api::AchitekError;
 use clap::{Parser, Subcommand};
 use env_logger::Builder;
 use log::LevelFilter;
-use miette::Result as MietteResult;
+use std::{error::Error, process::ExitCode};
 
 #[derive(Debug, Clone, Parser)]
-#[command(about, version)]
+#[command(
+    about = "Create projects from templates",
+    version,
+    after_help = r#"
+Examples:
+  achitek new gh:account/templates
+  achitek new ./templates --template rust --destination ./app
+
+Tips:
+  A source repository or local directory is required.
+  Omit --template or --destination to answer those questions
+  interactively.
+  Achitek previews the files and asks for confirmation
+  before creating them.
+  Run achitek new --help for source formats and options.
+    "#
+)]
 struct Cli {
     #[command(subcommand)]
     commands: Commands,
-    #[arg(long, short, global = true, help = "Enable verbose output")]
-    // .action(ArgAction::SetTrue)
+    #[arg(long, short, global = true, help = "Show detailed output")]
     verbose: bool,
 }
 
 #[derive(Debug, Clone, Subcommand)]
 enum Commands {
-    #[command(about = "Copies a template from a repo reference to a destination")]
-    Copy {
+    #[command(
+        about = "Create a project from a template",
+        long_about = r#"
+A fast and flexible project scaffolding tool.
+`achitek` allows you to quickly bootstrap new projects from templates stored in git repositories or local directories.
+
+`achitek` (pronounced "ah-shee-tek") is Haitian Creole for "architect"
+        "#,
+        after_help = r#"
+Examples:
+  achitek new gh:account/templates
+  achitek new gh:account/templates --template rust
+  achitek new ./templates --template rust --destination ./my-app
+        "#
+    )]
+    New {
         #[arg(
-            help = "git repository reference where templates live",
+            help = "Git repository or local directory containing blueprints.toml",
             long_help = r#"
-git repository reference where templates live
+Git repository or local directory containing blueprints.toml
 
 Examples:
-  gh:account/repo              - GitHub repository
-  gl:account/repo              - GitLab repository
-  git@host:account/repo.git    - SSH git URL
-  git+https://example.com/...  - HTTPS git URL
-            "#,
-            required = true
+  ./templates                - Local directory
+  gh:account/repo            - GitHub repository
+  gl:account/repo            - GitLab repository
+  git@host:account/repo.git   - SSH Git URL
+  git+https://example.com/... - HTTPS Git URL
+            "#
         )]
-        repo: String,
-        #[arg(help = "template name", required = true)]
-        template: String,
+        source: String,
         #[arg(
-            help = "The destination directory where the project will be created",
-            required = true
+            long,
+            value_name = "NAME",
+            help = "Template to use; prompt when omitted"
         )]
-        destination: String,
-    },
-    #[command(about = "list template")]
-    List {
+        template: Option<String>,
         #[arg(
-            help = "git repository reference where templates live",
-            long_help = r#"
-git repository reference where templates live
-
-Examples:
-  gh:account/repo              - GitHub repository
-  gl:account/repo              - GitLab repository
-  git@host:account/repo.git    - SSH git URL
-  git+https://example.com/...  - HTTPS git URL
-            "#,
-            required = true
+            long,
+            value_name = "PATH",
+            help = "Project directory to create; prompt when omitted. Must not already exist"
         )]
-        repo: String,
+        destination: Option<String>,
     },
 }
 
-fn main() -> MietteResult<()> {
+fn main() -> ExitCode {
     let args = Cli::parse();
 
     init_logger(args.verbose);
 
-    match args.commands {
-        Commands::Copy {
-            repo,
+    let result = match args.commands {
+        Commands::New {
+            source,
             template,
             destination,
-        } => {
-            handle_copy(repo, template, destination).map_err(miette::Report::new)?;
+        } => achitek::api::create_new_from(&source, template.as_deref(), destination.as_deref()),
+    };
 
-            Ok(())
-        }
-        Commands::List { repo } => {
-            handle_list(repo).map_err(miette::Report::new)?;
-
-            Ok(())
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            let mut cause = error.source();
+            while let Some(source) = cause {
+                eprintln!("  caused by: {source}");
+                cause = source.source();
+            }
+            eprintln!("help: {}", error.help());
+            ExitCode::FAILURE
         }
     }
 }
@@ -94,12 +115,4 @@ fn init_logger(verbose: bool) {
     builder.filter(None, level);
 
     builder.init();
-}
-
-fn handle_copy(repo: String, template: String, destination: String) -> Result<(), AchitekError> {
-    achitek::api::copy_template(&repo, &template, &destination)
-}
-
-fn handle_list(repo: String) -> Result<(), AchitekError> {
-    achitek::api::list_templates(&repo)
 }
