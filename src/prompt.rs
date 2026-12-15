@@ -11,58 +11,38 @@ use inquire::{
     Confirm, Editor, InquireError, MultiSelect, Select, Text, required,
     validator::MinLengthValidator,
 };
-use miette::Diagnostic;
 use serde::Serialize;
 use std::{fs, path::Path};
 use thiserror::Error;
 
 const CONFIG_FILE_NAME: &str = "Achitekfile";
 
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error)]
 pub enum PromptError {
     #[error("failed to load prompt configuration")]
-    #[diagnostic(
-        code(achitek::prompt::io),
-        help("Check that the Achitekfile exists and that you have permission to read it.")
-    )]
     Io(#[from] IoError),
 
     #[error("failed to parse prompt configuration")]
-    #[diagnostic(
-        code(achitek::prompt::parse),
-        help("Review the Achitekfile syntax near the reported parse error.")
-    )]
     Parse(#[from] ParseError),
 
     #[error("failed to read answer for prompt question: {question}")]
-    #[diagnostic(
-        code(achitek::prompt::prompt),
-        help(
-            "Try answering the question again, or check whether the terminal input was interrupted."
-        )
-    )]
     Prompt {
         question: String,
         source: InquireError,
     },
 
     #[error("failed to build prompts from the Achitekfile")]
-    #[diagnostic(
-        code(achitek::prompt::ast),
-        help("Review prompt definitions and dependencies in the Achitekfile.")
-    )]
     Ast(#[from] AstError),
 }
 
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error)]
 pub enum FileFormat {
     #[error("achitekfile")]
     Achitekfile,
 }
 
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error)]
 #[error("Parsing error: {file_format} on '{path}'")]
-#[diagnostic(code(achitek::parse), help("Review file"))]
 pub struct ParseError {
     pub file_format: FileFormat,
     pub path: std::path::PathBuf,
@@ -115,7 +95,7 @@ fn try_prompt(prompt: &Prompt, answers: &mut IndexMap<String, Answer>) -> Result
             answers.insert(question.to_string(), Answer::String(answer));
         }
         PromptType::Paragraph => {
-            let editor = Editor::new(question)
+            let mut editor = Editor::new(question)
                 .with_formatter(&|submission| {
                     if submission.is_empty() {
                         String::from("<skipped>")
@@ -124,6 +104,9 @@ fn try_prompt(prompt: &Prompt, answers: &mut IndexMap<String, Answer>) -> Result
                     }
                 })
                 .with_help_message(help);
+            if required_answer {
+                editor = editor.with_validator(required!(format!("{} is required", question)));
+            }
             let answer = editor.prompt().map_err(|error| PromptError::Prompt {
                 question: question.to_string(),
                 source: error,
@@ -302,9 +285,9 @@ pub fn get_answers(template_path: &Path) -> Result<IndexMap<String, Answer>, Pro
     Ok(answers)
 }
 
+/// Prompts the user to select one of the templates in a source.
 pub fn get_project(config: Source) -> Result<String, PromptError> {
     let choices = config.blueprints.keys().collect();
-
     let question = String::from("Select template:");
 
     let answer = Select::new(&question, choices)
@@ -317,6 +300,7 @@ pub fn get_project(config: Source) -> Result<String, PromptError> {
     Ok(answer.to_owned())
 }
 
+/// Prompts the user for the destination directory.
 pub fn get_destination() -> Result<String, PromptError> {
     let question = String::from("Destination");
 
@@ -330,8 +314,8 @@ pub fn get_destination() -> Result<String, PromptError> {
     Ok(answer.to_owned())
 }
 
-pub fn apply_changes() -> Result<bool, PromptError> {
-    let question = String::from("Apply changes?");
+pub fn apply_changes(destination: &Path) -> Result<bool, PromptError> {
+    let question = format!("Create project at '{}'?", destination.display());
 
     let answer = Confirm::new(&question)
         .prompt()
